@@ -101,6 +101,68 @@ class OffshoreBopCoordinator:
         self.vault.register_observer("ram_rev_resolver", self.rev_resolver)
         self.vault.register_observer("rig_cite_ledger", self.ledger)
 
+    def _lookup_idempotent_replay(self, request_id: str) -> dict[str, Any] | None:
+        """Return the stored response for a handled request_id, re-attaching its ledger entry."""
+        conn = self.db.connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT r.response_json AS response_json, l.*
+                FROM rag_idempotent_requests r
+                JOIN cite_ledger l ON l.seq_no = r.seq_no
+                WHERE r.request_id = ?
+                """,
+                (request_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        response = json.loads(str(row["response_json"]))
+        response["idempotent_replay"] = True
+        response["request_id"] = request_id
+        response["ledger_entry"] = {
+            "seq_no": int(row["seq_no"]),
+            "entry_id": str(row["entry_id"]),
+            "created_at_utc": str(row["created_at_utc"]),
+            "config_hash": str(row["config_hash"]),
+            "verdict_type": str(row["verdict_type"]),
+            "role_code": str(row["role_code"]),
+            "prev_hash": str(row["prev_hash"]),
+            "entry_hash": str(row["entry_hash"]),
+            "payload": json.loads(str(row["payload_json"])),
+        }
+        return response
+
+    def _record_verdict(
+        self,
+        verdict_type: str,
+        role_code: str,
+        payload: dict[str, Any],
+        config_hash: str,
+        response_snapshot: dict[str, Any],
+        record_ledger: bool,
+        request_id: str | None,
+    ):
+        """Append a ledger verdict, honoring an idempotency key when the caller supplied one."""
+        if not record_ledger:
+            return None
+        if request_id is None:
+            return self.ledger.append_entry(
+                verdict_type=verdict_type,
+                role_code=role_code,
+                payload=payload,
+                config_hash=config_hash,
+            )
+        return self.ledger.append_entry_idempotent(
+            request_id=request_id,
+            verdict_type=verdict_type,
+            role_code=role_code,
+            payload=payload,
+            response_snapshot=response_snapshot,
+            config_hash=config_hash,
+        ).entry
+
     def ask_dialog(
         self,
         role: str,
@@ -110,8 +172,18 @@ class OffshoreBopCoordinator:
         as_of_utc: str = "2026-06-15T08:00:00Z",
         top_k: int | None = None,
         record_ledger: bool = True,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Execute full conversational BOP SOP retrieval, grounding, and ledger audit."""
+        """Execute full conversational BOP SOP retrieval, grounding, and ledger audit.
+
+        When ``request_id`` is supplied, the ledger write is idempotent: retries carrying the same
+        key replay the original verdict/response instead of appending another audit conclusion.
+        """
+        if record_ledger and request_id is not None:
+            replay = self._lookup_idempotent_replay(request_id)
+            if replay is not None:
+                return replay
+
         lexed = self.lexer.lex_dialog(turns)
         state = self.vault.get_state()
         all_clauses = self.vault.get_all_clauses()
@@ -149,19 +221,7 @@ class OffshoreBopCoordinator:
                 acl_denied=True,
                 acl_reason=acl_reason or "ACL_DENIED",
             )
-            ledger_entry = None
-            if record_ledger:
-                ledger_entry = self.ledger.append_entry(
-                    verdict_type="ACL_DENIED",
-                    role_code=acl_res.credential.role_code,
-                    payload={
-                        "reason": grounding.refusal_reason,
-                        "requested_scopes": sorted(requested_scopes),
-                        "query": lexed.merged_query_text[:160],
-                    },
-                    config_hash=state.config_hash,
-                )
-            return {
+            response = {
                 "config_hash": state.config_hash,
                 "edition_version": state.current_version,
                 "dialog": lexed.to_dict(),
@@ -169,8 +229,26 @@ class OffshoreBopCoordinator:
                 "revisions": None,
                 "retrieval": {"hits": [], "pool_size": len(acl_res.permitted_clauses), "status": "ACL_BLOCKED"},
                 "grounding": grounding.to_dict(),
-                "ledger_entry": ledger_entry.to_dict() if ledger_entry else None,
+                "ledger_entry": None,
+                "idempotent_replay": False,
+                "request_id": request_id,
             }
+            ledger_entry = self._record_verdict(
+                verdict_type="ACL_DENIED",
+                role_code=acl_res.credential.role_code,
+                payload={
+                    "reason": grounding.refusal_reason,
+                    "requested_scopes": sorted(requested_scopes),
+                    "query": lexed.merged_query_text[:160],
+                },
+                config_hash=state.config_hash,
+                response_snapshot=response,
+                record_ledger=record_ledger,
+                request_id=request_id,
+            )
+            if ledger_entry is not None:
+                response["ledger_entry"] = ledger_entry.to_dict()
+            return response
 
         rev_res = self.rev_resolver.resolve_revisions(
             clauses=acl_res.permitted_clauses,
@@ -188,31 +266,22 @@ class OffshoreBopCoordinator:
         cited_clauses = [active_by_id[h.clause_id] for h in retrieval.hits if h.clause_id in active_by_id]
         evidence_scores = [(h.bm25_score, h.vector_cosine) for h in retrieval.hits]
 
+        # Clause-level coverage: every recalled SOP clause the request depends on must be grounded.
+        # If any required clause cannot be substantiated, the grounder holds the partial sheet.
+        required_clause_ids = [str(c["clause_id"]) for c in cited_clauses]
+
         grounding = self.grounder.verify_grounding(
             cited_clauses=cited_clauses,
             logits=retrieval.all_logits,
             acl_denied=False,
             evidence_scores=evidence_scores,
+            required_clause_ids=required_clause_ids,
         )
 
-        ledger_entry = None
-        if record_ledger:
-            verdict_type = "CHECKLIST_ISSUED" if not grounding.refused else (
-                "OOD_REFUSED" if grounding.refusal_reason == "LOW_EVIDENCE_OOD" else "UNGROUNDED_REFUSED"
-            )
-            ledger_entry = self.ledger.append_entry(
-                verdict_type=verdict_type,
-                role_code=acl_res.credential.role_code,
-                payload={
-                    "cited_clause_ids": list(grounding.cited_clause_ids),
-                    "refused": grounding.refused,
-                    "refusal_reason": grounding.refusal_reason,
-                    "free_energy": round(grounding.calibration.free_energy, 6),
-                },
-                config_hash=state.config_hash,
-            )
-
-        return {
+        verdict_type = "CHECKLIST_ISSUED" if not grounding.refused else (
+            "OOD_REFUSED" if grounding.refusal_reason == "LOW_EVIDENCE_OOD" else "UNGROUNDED_REFUSED"
+        )
+        response = {
             "config_hash": state.config_hash,
             "edition_version": state.current_version,
             "dialog": lexed.to_dict(),
@@ -220,8 +289,29 @@ class OffshoreBopCoordinator:
             "revisions": rev_res.to_dict(),
             "retrieval": retrieval.to_dict(),
             "grounding": grounding.to_dict(),
-            "ledger_entry": ledger_entry.to_dict() if ledger_entry else None,
+            "ledger_entry": None,
+            "idempotent_replay": False,
+            "request_id": request_id,
         }
+        ledger_entry = self._record_verdict(
+            verdict_type=verdict_type,
+            role_code=acl_res.credential.role_code,
+            payload={
+                "cited_clause_ids": list(grounding.cited_clause_ids),
+                "refused": grounding.refused,
+                "refusal_reason": grounding.refusal_reason,
+                "hold_status": grounding.hold_status,
+                "coverage_ratio": round(grounding.coverage_ratio, 6),
+                "free_energy": round(grounding.calibration.free_energy, 6),
+            },
+            config_hash=state.config_hash,
+            response_snapshot=response,
+            record_ledger=record_ledger,
+            request_id=request_id,
+        )
+        if ledger_entry is not None:
+            response["ledger_entry"] = ledger_entry.to_dict()
+        return response
 
     def prune_acl(
         self,

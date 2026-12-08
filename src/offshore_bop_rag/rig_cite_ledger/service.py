@@ -14,6 +14,8 @@ from offshore_bop_rag.offshore_wal_db import (
 )
 from offshore_bop_rag.rig_cite_ledger.contracts import (
     GENESIS_PREV_HASH,
+    IdempotentAppendResult,
+    IdempotencyConflictError,
     LedgerChainSummary,
     LedgerEntry,
     LedgerIntegrityError,
@@ -146,6 +148,132 @@ class RigCiteLedgerService:
             prev_hash=prev_hash,
             entry_hash=entry_hash,
             payload=dict(payload),
+        )
+
+    def append_entry_idempotent(
+        self,
+        request_id: str,
+        verdict_type: str,
+        role_code: str,
+        payload: dict[str, Any],
+        response_snapshot: dict[str, Any],
+        config_hash: str | None = None,
+    ) -> IdempotentAppendResult:
+        """Append under an idempotency key; a concurrent/duplicate retry replays the same verdict.
+
+        The dedup lookup and the hash-chain insert run inside one BEGIN IMMEDIATE transaction, so
+        parallel retries of the same sheet can never append a second row or mint a new verdict.
+        Reusing a request_id for a logically different verdict raises IdempotencyConflictError.
+        """
+        if not request_id or not isinstance(request_id, str):
+            raise LedgerIntegrityError("INVALID_REQUEST_ID", "request_id must be a non-empty string")
+        if not isinstance(response_snapshot, dict):
+            raise LedgerIntegrityError("INVALID_RESPONSE_SNAPSHOT", "response_snapshot must be a dict")
+
+        active_hash = config_hash or self._config_hash
+        if active_hash != self._config_hash:
+            self.invalidate_for_config(active_hash)
+
+        with self._db.immediate_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM rag_idempotent_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["verdict_type"]) != verdict_type:
+                    raise IdempotencyConflictError(
+                        request_id,
+                        str(existing["verdict_type"]),
+                        verdict_type,
+                    )
+                row = conn.execute(
+                    "SELECT * FROM cite_ledger WHERE seq_no = ?",
+                    (int(existing["seq_no"]),),
+                ).fetchone()
+                replayed_payload = json.loads(row["payload_json"])
+                replayed_entry = LedgerEntry(
+                    seq_no=int(row["seq_no"]),
+                    entry_id=str(row["entry_id"]),
+                    created_at_utc=str(row["created_at_utc"]),
+                    config_hash=str(row["config_hash"]),
+                    verdict_type=str(row["verdict_type"]),
+                    role_code=str(row["role_code"]),
+                    prev_hash=str(row["prev_hash"]),
+                    entry_hash=str(row["entry_hash"]),
+                    payload=replayed_payload,
+                )
+                stored_response = json.loads(str(existing["response_json"]))
+                return IdempotentAppendResult(
+                    entry=replayed_entry,
+                    replayed=True,
+                    request_id=request_id,
+                    stored_response=stored_response,
+                )
+
+            created_at = utc_now_iso()
+            last = conn.execute(
+                "SELECT seq_no, entry_hash FROM cite_ledger ORDER BY seq_no DESC LIMIT 1"
+            ).fetchone()
+            seq_no = (int(last["seq_no"]) + 1) if last is not None else 1
+            prev_hash = str(last["entry_hash"]) if last is not None else GENESIS_PREV_HASH
+            resolved_id = f"LED-{seq_no:06d}"
+            entry_hash = self._compute_entry_hash(
+                seq_no=seq_no,
+                entry_id=resolved_id,
+                created_at_utc=created_at,
+                config_hash=active_hash,
+                verdict_type=verdict_type,
+                role_code=role_code,
+                prev_hash=prev_hash,
+                payload=payload,
+            )
+            payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+            conn.execute(
+                """
+                INSERT INTO cite_ledger (
+                    seq_no, entry_id, created_at_utc, config_hash,
+                    verdict_type, role_code, prev_hash, entry_hash, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    seq_no,
+                    resolved_id,
+                    created_at,
+                    active_hash,
+                    verdict_type,
+                    role_code,
+                    prev_hash,
+                    entry_hash,
+                    payload_json,
+                ),
+            )
+            response_json = json.dumps(response_snapshot, ensure_ascii=False, sort_keys=True)
+            conn.execute(
+                """
+                INSERT INTO rag_idempotent_requests (
+                    request_id, seq_no, entry_id, verdict_type, created_at_utc, response_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (request_id, seq_no, resolved_id, verdict_type, created_at, response_json),
+            )
+
+        self._summary_cache.clear()
+        entry = LedgerEntry(
+            seq_no=seq_no,
+            entry_id=resolved_id,
+            created_at_utc=created_at,
+            config_hash=active_hash,
+            verdict_type=verdict_type,
+            role_code=role_code,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+            payload=dict(payload),
+        )
+        return IdempotentAppendResult(
+            entry=entry,
+            replayed=False,
+            request_id=request_id,
+            stored_response=dict(response_snapshot),
         )
 
     def verify_chain(self, config_hash: str | None = None) -> LedgerChainSummary:

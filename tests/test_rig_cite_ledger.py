@@ -119,6 +119,49 @@ class TestRigCiteLedger(unittest.TestCase):
         with self.assertRaises(LedgerIntegrityError):
             self.ledger.append_entry("ACL_DENIED", "", {})
 
+    def test_idempotent_append_replays_same_entry_on_retry(self) -> None:
+        first = self.ledger.append_entry_idempotent(
+            request_id="REQ-LEDGER-1",
+            verdict_type="CHECKLIST_ISSUED",
+            role_code="iwcf_l1_supervisor",
+            payload={"clause_id": "SOP-RAM-01-R1"},
+            response_snapshot={"grounding": {"refused": False}},
+        )
+        second = self.ledger.append_entry_idempotent(
+            request_id="REQ-LEDGER-1",
+            verdict_type="CHECKLIST_ISSUED",
+            role_code="iwcf_l1_supervisor",
+            payload={"clause_id": "SOP-RAM-01-R1"},
+            response_snapshot={"grounding": {"refused": False}},
+        )
+        self.assertFalse(first.replayed)
+        self.assertTrue(second.replayed)
+        self.assertEqual(first.entry.seq_no, second.entry.seq_no)
+        self.assertEqual(first.entry.entry_hash, second.entry.entry_hash)
+        self.assertEqual(self.ledger.verify_chain().entry_count, 1)
+        self.assertEqual(second.stored_response, {"grounding": {"refused": False}})
+
+    def test_idempotent_request_id_rebound_to_other_verdict_conflicts(self) -> None:
+        from offshore_bop_rag.rig_cite_ledger import IdempotencyConflictError
+
+        self.ledger.append_entry_idempotent(
+            request_id="REQ-LEDGER-2",
+            verdict_type="CHECKLIST_ISSUED",
+            role_code="iwcf_l1_supervisor",
+            payload={},
+            response_snapshot={},
+        )
+        with self.assertRaises(IdempotencyConflictError) as ctx:
+            self.ledger.append_entry_idempotent(
+                request_id="REQ-LEDGER-2",
+                verdict_type="OOD_REFUSED",
+                role_code="iwcf_l1_supervisor",
+                payload={},
+                response_snapshot={},
+            )
+        self.assertEqual(ctx.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
+        self.assertEqual(self.ledger.verify_chain().entry_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -45,6 +45,15 @@ CREATE TABLE IF NOT EXISTS cite_ledger (
     entry_hash TEXT NOT NULL,
     payload_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS rag_idempotent_requests (
+    request_id TEXT PRIMARY KEY,
+    seq_no INTEGER NOT NULL,
+    entry_id TEXT NOT NULL,
+    verdict_type TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    response_json TEXT NOT NULL
+);
 """
 
 

@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from offshore_bop_rag.bop_coordinator import DomainException, OffshoreBopCoordinator
 from offshore_bop_rag.offshore_edition_vault import StaleEditionError
+from offshore_bop_rag.rig_cite_ledger import IdempotencyConflictError
 
 
 ROUTE_MANIFEST: tuple[dict[str, str], ...] = (
@@ -130,6 +131,7 @@ def create_handler_class(coordinator: OffshoreBopCoordinator) -> type[BaseHTTPRe
                         cert_revoked=bool(body.get("cert_revoked", False)),
                         as_of_utc=str(body.get("as_of_utc", "2026-06-15T08:00:00Z")),
                         top_k=int(body["top_k"]) if "top_k" in body else None,
+                        request_id=str(body["request_id"]) if body.get("request_id") else None,
                     )
                     self._send_json(200, result)
 
@@ -218,6 +220,8 @@ def create_handler_class(coordinator: OffshoreBopCoordinator) -> type[BaseHTTPRe
 
             except BadRequestError as exc:
                 self._send_json(400, {"error": exc.message, "code": exc.code})
+            except IdempotencyConflictError as exc:
+                self._send_json(409, {"error": str(exc), "code": exc.code})
             except StaleEditionError as exc:
                 self._send_json(409, {"error": str(exc), "code": exc.code})
             except (DomainException, TypeError, ValueError) as exc:

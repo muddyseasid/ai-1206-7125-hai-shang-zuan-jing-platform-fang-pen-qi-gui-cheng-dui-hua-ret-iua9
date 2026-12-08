@@ -8,9 +8,11 @@ import unicodedata
 from typing import Any, Sequence
 
 from offshore_bop_rag.pressure_ground_check.contracts import (
+    EvidenceFragment,
     GroundedSentence,
     GroundingCheckError,
     GroundingResult,
+    Measurement,
     SoftmaxCalibrationReport,
 )
 
@@ -19,6 +21,55 @@ _NUM_UNIT_RE = re.compile(r"\d+(?:\.\d+)?")
 _WORD_RE = re.compile(r"[a-z0-9_]+")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _SENTENCE_SPLIT_RE = re.compile(r"[。！？\n;；]+")
+# Number + optional engineering/dwell unit. Used to bind numeric claims to a measurement kind so a
+# pressure value cannot be accepted merely because the bare digits appear in the cited clause.
+_MEASUREMENT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*"
+    r"(psi|mpa|kpa|pa|分钟|min|mins|minute|minutes|秒|sec|secs|second|seconds|小时|hour|hours|%|％)",
+    re.IGNORECASE,
+)
+_DURATION_UNITS = {
+    "分钟", "min", "mins", "minute", "minutes",
+    "秒", "sec", "secs", "second", "seconds",
+    "小时", "hour", "hours",
+}
+_PRESSURE_UNITS = {"psi", "mpa", "kpa", "pa"}
+_RATIO_UNITS = {"%", "％"}
+# Lexical cues marking which pressure phase a measurement belongs to. A phase label applies within
+# the current fragment only; high-pressure transition verbs start a new high-pressure phase so a
+# post-ramp value is never mislabeled with an earlier low-pressure cue.
+_LOW_PRESSURE_CUES = ("低压",)
+_HIGH_PRESSURE_CUES = ("高压", "额定工作压力", "额定压力", "升至", "升压", "随后升", "再升")
+
+
+def _normalize_unit(unit: str) -> str:
+    return unicodedata.normalize("NFKC", unit).strip().lower().replace("％", "%")
+
+
+def _measurement_kind(unit: str) -> str:
+    norm = _normalize_unit(unit)
+    if norm in _PRESSURE_UNITS:
+        return "pressure"
+    if norm in _DURATION_UNITS:
+        return "duration"
+    if norm in _RATIO_UNITS:
+        return "ratio"
+    return "dimensionless"
+
+
+def _phase_at_position(text: str, end_pos: int) -> str:
+    """Return the pressure-phase cue in effect at a measurement position within one fragment."""
+    window = text[:end_pos]
+    low_hits = [window.rfind(cue) for cue in _LOW_PRESSURE_CUES if cue in window]
+    high_hits = [window.rfind(cue) for cue in _HIGH_PRESSURE_CUES if cue in window]
+    latest_low = max(low_hits, default=-1)
+    latest_high = max(high_hits, default=-1)
+    if latest_low == -1 and latest_high == -1:
+        return ""
+    # A high-pressure transition after the last low-pressure cue starts the high-pressure phase.
+    if latest_high >= latest_low:
+        return "high_pressure"
+    return "low_pressure"
 
 
 class PressureGroundCheckService:
@@ -29,6 +80,11 @@ class PressureGroundCheckService:
         self.ood_energy_threshold = float(grounding_cfg.get("ood_energy_threshold", -1.35))
         self.min_confidence = float(grounding_cfg.get("min_confidence", 0.42))
         self.min_sentence_overlap = float(grounding_cfg.get("min_sentence_overlap", 0.22))
+        # Below this fraction of requested SOP steps backed by evidence, the whole sheet is held
+        # instead of being issued (partial-step coverage is never presented as the full procedure).
+        self.partial_coverage_hold_threshold = float(
+            grounding_cfg.get("partial_coverage_hold_threshold", 0.999)
+        )
         if self.temperature <= 0.0:
             raise GroundingCheckError("INVALID_TEMPERATURE", "temperature must be positive")
 
@@ -118,21 +174,68 @@ class PressureGroundCheckService:
         norm = unicodedata.normalize("NFKC", text)
         return set(_NUM_UNIT_RE.findall(norm))
 
+    def _extract_measurements(self, text: str) -> tuple[Measurement, ...]:
+        """Extract (value, unit, kind, stage) tuples so pressure/duration claims carry their phase."""
+        norm = unicodedata.normalize("NFKC", text)
+        found: list[Measurement] = []
+        for match in _MEASUREMENT_RE.finditer(norm):
+            value = match.group(1)
+            unit = _normalize_unit(match.group(2))
+            kind = _measurement_kind(unit)
+            stage = _phase_at_position(norm, match.start()) if kind == "pressure" else ""
+            found.append(Measurement(value=value, unit=unit, kind=kind, stage=stage))
+        return tuple(found)
+
+    def split_clause_fragments(self, body: str) -> list[str]:
+        """Split SOP body on semicolons/sentence punctuation while keeping every fragment in order."""
+        return [seg.strip() for seg in _SENTENCE_SPLIT_RE.split(body or "") if seg.strip()]
+
+    def build_evidence_fragments(
+        self, cited_clauses: Sequence[dict[str, Any]], max_clauses: int | None = None
+    ) -> tuple[EvidenceFragment, ...]:
+        """Flatten cited clauses into ordered, verbatim evidence fragments (post-semicolon steps kept)."""
+        scoped = list(cited_clauses) if max_clauses is None else list(cited_clauses)[:max_clauses]
+        fragments: list[EvidenceFragment] = []
+        global_index = 0
+        for clause in scoped:
+            cid = str(clause["clause_id"])
+            body = str(clause.get("text", "")).strip()
+            for excerpt in self.split_clause_fragments(body) or [body]:
+                fragments.append(
+                    EvidenceFragment(
+                        fragment_index=global_index,
+                        clause_id=cid,
+                        excerpt=excerpt,
+                        scope=str(clause.get("scope", "")),
+                        equipment=str(clause.get("equipment", "")),
+                        measurements=self._extract_measurements(excerpt),
+                    )
+                )
+                global_index += 1
+        return tuple(fragments)
+
     def synthesize_checklist_sentences(
-        self, cited_clauses: Sequence[dict[str, Any]], max_sentences: int = 3
-    ) -> list[dict[str, str]]:
-        """Build structured verification sentences strictly from active retrieved clauses."""
-        items: list[dict[str, str]] = []
-        for clause in list(cited_clauses)[:max_sentences]:
+        self, cited_clauses: Sequence[dict[str, Any]], max_sentences: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Build one verification sentence per ordered SOP fragment, retaining all semicolon steps."""
+        items: list[dict[str, Any]] = []
+        fragment_cursor = 0
+        scoped = list(cited_clauses) if max_sentences is None else list(cited_clauses)[:max_sentences]
+        for clause in scoped:
             cid = str(clause["clause_id"])
             title = str(clause.get("title", "")).strip()
             body = str(clause.get("text", "")).strip()
-            first_seg = next(
-                (seg.strip() for seg in _SENTENCE_SPLIT_RE.split(body) if seg.strip()),
-                body,
-            )
-            sentence = f"[{cid}] {title}：{first_seg}。"
-            items.append({"sentence": sentence, "cited_clause_id": cid})
+            fragments = self.split_clause_fragments(body) or [body]
+            for local_index, excerpt in enumerate(fragments):
+                items.append(
+                    {
+                        "sentence": f"[{cid}] {title}：{excerpt}。",
+                        "cited_clause_id": cid,
+                        "evidence_excerpt": excerpt,
+                        "source_fragment_index": fragment_cursor + local_index,
+                    }
+                )
+            fragment_cursor += len(fragments)
         return items
 
     def verify_grounding(
@@ -143,6 +246,7 @@ class PressureGroundCheckService:
         acl_denied: bool = False,
         acl_reason: str = "",
         evidence_scores: Sequence[tuple[float, float]] | None = None,
+        required_clause_ids: Sequence[str] | None = None,
     ) -> GroundingResult:
         """Verify each checklist sentence against cited clauses and reject OOD/ACL-denied queries."""
         cal = self.shifted_softmax_and_energy(logits)
@@ -156,6 +260,7 @@ class PressureGroundCheckService:
                 cited_clause_ids=(),
                 faithfulness_score=0.0,
                 metadata={"gate": "acl_pre_pruning"},
+                hold_status="HELD",
             )
 
         if not cited_clauses:
@@ -167,6 +272,7 @@ class PressureGroundCheckService:
                 cited_clause_ids=(),
                 faithfulness_score=0.0,
                 metadata={"gate": "empty_active_pool"},
+                hold_status="HELD",
             )
 
         weak_lexical_signal = False
@@ -188,7 +294,16 @@ class PressureGroundCheckService:
                     "gate": "free_energy_ood",
                     "weak_lexical_signal": weak_lexical_signal,
                 },
+                hold_status="HELD",
             )
+
+        evidence_fragments = self.build_evidence_fragments(cited_clauses)
+        # Lookup of every (value, unit, kind, stage) measurement in the recalled evidence, so a
+        # pressure/duration pair cannot pass on a bare-digit or wrong-phase coincidence.
+        evidence_measurements: set[tuple[str, str, str, str]] = set()
+        for frag in evidence_fragments:
+            for meas in frag.measurements:
+                evidence_measurements.add((meas.value, meas.unit, meas.kind, meas.stage))
 
         by_id = {str(c["clause_id"]): c for c in cited_clauses}
         if proposed_sentences is None:
@@ -197,12 +312,21 @@ class PressureGroundCheckService:
             raw_items = []
             for item in proposed_sentences:
                 if isinstance(item, str):
-                    raw_items.append({"sentence": item, "cited_clause_id": str(cited_clauses[0]["clause_id"])})
+                    raw_items.append(
+                        {
+                            "sentence": item,
+                            "cited_clause_id": str(cited_clauses[0]["clause_id"]),
+                            "evidence_excerpt": "",
+                            "source_fragment_index": -1,
+                        }
+                    )
                 elif isinstance(item, dict):
                     raw_items.append(
                         {
                             "sentence": str(item.get("sentence", "")),
                             "cited_clause_id": str(item.get("cited_clause_id", "")),
+                            "evidence_excerpt": str(item.get("evidence_excerpt", "")),
+                            "source_fragment_index": int(item.get("source_fragment_index", -1)),
                         }
                     )
                 else:
@@ -216,6 +340,8 @@ class PressureGroundCheckService:
                 calibration=cal,
                 cited_clause_ids=(),
                 faithfulness_score=0.0,
+                evidence_fragments=evidence_fragments,
+                hold_status="HELD",
             )
 
         checked: list[GroundedSentence] = []
@@ -223,6 +349,8 @@ class PressureGroundCheckService:
         for idx, item in enumerate(raw_items):
             sent = item["sentence"].strip()
             cid = item["cited_clause_id"].strip()
+            excerpt = str(item.get("evidence_excerpt", "")).strip()
+            source_index = int(item.get("source_fragment_index", -1))
             if not sent or cid not in by_id:
                 checked.append(
                     GroundedSentence(
@@ -233,6 +361,8 @@ class PressureGroundCheckService:
                         numeric_match=False,
                         grounded=False,
                         reason_code="MISSING_OR_UNKNOWN_CITATION",
+                        evidence_excerpt=excerpt,
+                        source_fragment_index=source_index,
                     )
                 )
                 continue
@@ -246,15 +376,46 @@ class PressureGroundCheckService:
                 if sent_terms
                 else 0.0
             )
+
+            # Unit-aware check: every measurement must occur with the SAME value and unit in the
+            # evidence. When the sentence names a pressure phase we additionally require that the
+            # evidence does not pin that value to a *different* explicit phase; an un-staged evidence
+            # value (phase cue absent/after the number) is still accepted. Wrong pressure, wrong dwell
+            # time, or a value only valid in another phase are all blocked here.
+            sent_measurements = self._extract_measurements(sent)
+            mismatched: list[Measurement] = []
+            for meas in sent_measurements:
+                if meas.stage:
+                    supported = (meas.value, meas.unit, meas.kind, meas.stage) in evidence_measurements or (
+                        meas.value,
+                        meas.unit,
+                        meas.kind,
+                        "",
+                    ) in evidence_measurements
+                else:
+                    supported = any(
+                        (meas.value, meas.unit, meas.kind, stage) in evidence_measurements
+                        for stage in ("", "low_pressure", "high_pressure")
+                    )
+                if not supported:
+                    mismatched.append(meas)
+            measurement_match = not mismatched
+
+            # Backstop for unitless numeric claims (e.g. bare step numbers) against cited clause text.
             sent_nums = self._extract_numbers(sent)
             clause_nums = self._extract_numbers(clause_corpus) | self._extract_numbers(cid)
-            numeric_match = sent_nums.issubset(clause_nums)
+            bare_number_match = sent_nums.issubset(clause_nums)
+            numeric_match = measurement_match and bare_number_match
+
             grounded = overlap >= self.min_sentence_overlap and numeric_match
-            reason = (
-                "GROUNDED_OK"
-                if grounded
-                else ("NUMERIC_CLAIM_MISMATCH" if not numeric_match else "INSUFFICIENT_LEXICAL_OVERLAP")
-            )
+            if grounded:
+                reason = "GROUNDED_OK"
+            elif not measurement_match:
+                reason = "PRESSURE_DURATION_MISMATCH"
+            elif not bare_number_match:
+                reason = "NUMERIC_CLAIM_MISMATCH"
+            else:
+                reason = "INSUFFICIENT_LEXICAL_OVERLAP"
             checked.append(
                 GroundedSentence(
                     sentence_index=idx,
@@ -264,6 +425,10 @@ class PressureGroundCheckService:
                     numeric_match=numeric_match,
                     grounded=grounded,
                     reason_code=reason,
+                    evidence_excerpt=excerpt,
+                    source_fragment_index=source_index,
+                    claimed_measurements=sent_measurements,
+                    mismatched_measurements=tuple(mismatched),
                 )
             )
             if grounded and cid not in used_cids:
@@ -282,6 +447,41 @@ class PressureGroundCheckService:
                 cited_clause_ids=tuple(used_cids),
                 faithfulness_score=faithfulness,
                 metadata={"gate": "sentence_citation_audit"},
+                evidence_fragments=evidence_fragments,
+                coverage_ratio=faithfulness,
+                hold_status="HELD",
+            )
+
+        # Every line is grounded. Decide whether the evidence covers the full requested procedure.
+        # Coverage is measured at the clause level: if the caller required clauses/equipment that the
+        # evidence cannot substantiate, the sheet is HELD rather than issued as a complete procedure.
+        required_ids = (
+            {str(cid) for cid in required_clause_ids if str(cid)}
+            if required_clause_ids is not None
+            else {str(c["clause_id"]) for c in cited_clauses}
+        )
+        grounded_ids = set(used_cids)
+        covered_ids = required_ids & grounded_ids
+        coverage_ratio = (len(covered_ids) / len(required_ids)) if required_ids else 1.0
+        missing_ids = tuple(sorted(required_ids - grounded_ids))
+        partial = bool(missing_ids) or coverage_ratio < self.partial_coverage_hold_threshold
+        if partial:
+            return GroundingResult(
+                refused=True,
+                refusal_reason="PARTIAL_STEP_COVERAGE_HELD",
+                checklist_sentences=tuple(checked),
+                calibration=cal,
+                cited_clause_ids=tuple(used_cids),
+                faithfulness_score=faithfulness,
+                metadata={
+                    "gate": "partial_step_coverage",
+                    "required_clause_count": len(required_ids),
+                    "grounded_clause_count": len(covered_ids),
+                    "missing_clause_ids": list(missing_ids),
+                },
+                evidence_fragments=evidence_fragments,
+                coverage_ratio=coverage_ratio,
+                hold_status="HELD",
             )
 
         return GroundingResult(
@@ -291,5 +491,8 @@ class PressureGroundCheckService:
             calibration=cal,
             cited_clause_ids=tuple(used_cids),
             faithfulness_score=faithfulness,
-            metadata={"gate": "passed"},
+            metadata={"gate": "passed", "grounded_step_count": len(checked)},
+            evidence_fragments=evidence_fragments,
+            coverage_ratio=coverage_ratio,
+            hold_status="ISSUED",
         )

@@ -31,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument("--as-of", default="2026-06-15T08:00:00Z", help="UTC timestamp for revision resolution")
     ask_p.add_argument("--expired-cert", action="store_true", help="Simulate expired well-control certificate")
     ask_p.add_argument("--top-k", type=int, default=3, help="Top-k retrieved SOP clauses")
+    ask_p.add_argument("--request-id", default=None, help="Idempotency key: retries replay the same verdict")
 
     ed_p = sub.add_parser("edition", help="Inspect, publish, or revoke SOP editions")
     ed_sub = ed_p.add_subparsers(dest="edition_action", required=True)
@@ -77,6 +78,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 cert_valid=not args.expired_cert,
                 as_of_utc=args.as_of,
                 top_k=args.top_k,
+                request_id=args.request_id,
             )
         elif args.command == "edition":
             if args.edition_action == "state":

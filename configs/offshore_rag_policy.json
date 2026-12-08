@@ -107,12 +107,14 @@
     "bm25_weight": 1.0,
     "vector_weight": 1.0,
     "vector_dim": 64,
+    "hashed_vocab_size": 4096,
     "default_top_k": 4
   },
   "grounding": {
     "temperature": 1.45,
     "ood_energy_threshold": -4.5,
     "min_confidence": 0.42,
-    "min_sentence_overlap": 0.22
+    "min_sentence_overlap": 0.22,
+    "partial_coverage_hold_threshold": 0.999
   }
 }

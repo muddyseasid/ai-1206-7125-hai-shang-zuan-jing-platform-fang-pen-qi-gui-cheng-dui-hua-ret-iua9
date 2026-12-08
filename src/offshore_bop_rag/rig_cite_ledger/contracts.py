@@ -18,6 +18,20 @@ class LedgerIntegrityError(ValueError):
         self.message = message
 
 
+class IdempotencyConflictError(ValueError):
+    """Raised when a request_id is reused with a different logical request payload."""
+
+    def __init__(self, request_id: str, existing_verdict: str, attempted_verdict: str) -> None:
+        self.code = "IDEMPOTENCY_KEY_CONFLICT"
+        self.request_id = request_id
+        self.existing_verdict = existing_verdict
+        self.attempted_verdict = attempted_verdict
+        super().__init__(
+            f"request_id {request_id!r} already bound to verdict {existing_verdict!r}, "
+            f"cannot rebind to {attempted_verdict!r}"
+        )
+
+
 @dataclass(frozen=True)
 class LedgerEntry:
     """Single immutable SHA-256 hash-chained audit record."""
@@ -43,6 +57,24 @@ class LedgerEntry:
             "prev_hash": self.prev_hash,
             "entry_hash": self.entry_hash,
             "payload": dict(self.payload),
+        }
+
+
+@dataclass(frozen=True)
+class IdempotentAppendResult:
+    """Outcome of an idempotent ledger append: a fresh entry or a replayed prior verdict."""
+
+    entry: LedgerEntry
+    replayed: bool
+    request_id: str
+    stored_response: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entry": self.entry.to_dict(),
+            "replayed": self.replayed,
+            "request_id": self.request_id,
+            "stored_response": dict(self.stored_response),
         }
 
 
