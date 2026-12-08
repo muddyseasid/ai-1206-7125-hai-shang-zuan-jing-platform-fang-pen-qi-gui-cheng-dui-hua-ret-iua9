@@ -1,0 +1,19 @@
+services:
+  offshore-bop-rag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19625:8000"
+    environment:
+      OFFSHORE_BOP_HOST: "0.0.0.0"
+      OFFSHORE_BOP_PORT: "8000"
+      OFFSHORE_BOP_DB_PATH: "/app/data/offshore_bop_rag.sqlite"
+      OFFSHORE_BOP_POLICY_PATH: "/app/configs/offshore_rag_policy.json"
+      OFFSHORE_BOP_SEED_PATH: "/app/configs/bop_sop_seed.json"
+      OFFSHORE_BOP_LEDGER_EXPORT: "/app/data/rig_cite_ledger.json"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

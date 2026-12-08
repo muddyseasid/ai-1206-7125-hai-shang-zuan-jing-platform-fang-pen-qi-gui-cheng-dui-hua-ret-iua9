@@ -1,0 +1,98 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "REV-CYCLE-CHAIN",
+      "description": "存在循环依赖的闸板防喷器修订链",
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "clauses": [
+        {
+          "clause_id": "SOP-RAM-X1",
+          "family_id": "SOP-RAM-X",
+          "revision": 1,
+          "supersedes": "SOP-RAM-X2",
+          "depends_on": ["SOP-RAM-X2"],
+          "status": "active",
+          "scope": "pipe_ram_test",
+          "equipment": "pipe_ram",
+          "required_rank": 3,
+          "rated_psi": 10000,
+          "effective_start_utc": "2026-01-01T00:00:00Z",
+          "effective_end_utc": "2027-01-01T00:00:00Z",
+          "title": "闸板修订环节点X1",
+          "text": "半封闸板试压节点X1。"
+        },
+        {
+          "clause_id": "SOP-RAM-X2",
+          "family_id": "SOP-RAM-X",
+          "revision": 2,
+          "supersedes": "SOP-RAM-X1",
+          "depends_on": ["SOP-RAM-X1"],
+          "status": "active",
+          "scope": "pipe_ram_test",
+          "equipment": "pipe_ram",
+          "required_rank": 3,
+          "rated_psi": 10000,
+          "effective_start_utc": "2026-01-01T00:00:00Z",
+          "effective_end_utc": "2027-01-01T00:00:00Z",
+          "title": "闸板修订环节点X2",
+          "text": "半封闸板试压节点X2。"
+        }
+      ]
+    },
+    {
+      "scenario_id": "REV-OVERLAP-BOUNDARY",
+      "description": "半开有效时间窗边界与重叠修订冲突",
+      "as_of_utc": "2026-06-01T00:00:00Z",
+      "clauses": [
+        {
+          "clause_id": "SOP-ANN-OLD",
+          "family_id": "SOP-ANN-BOUNDARY",
+          "revision": 1,
+          "supersedes": null,
+          "depends_on": [],
+          "status": "active",
+          "scope": "annular_test",
+          "equipment": "annular_bop",
+          "required_rank": 3,
+          "rated_psi": 5000,
+          "effective_start_utc": "2025-01-01T00:00:00Z",
+          "effective_end_utc": "2026-06-01T00:00:00Z",
+          "title": "恰好在2026-06-01T00:00:00Z失效的旧条文",
+          "text": "半开区间右端点不包含该时刻，应自动屏蔽。"
+        },
+        {
+          "clause_id": "SOP-ANN-NEW",
+          "family_id": "SOP-ANN-BOUNDARY",
+          "revision": 2,
+          "supersedes": "SOP-ANN-OLD",
+          "depends_on": [],
+          "status": "active",
+          "scope": "annular_test",
+          "equipment": "annular_bop",
+          "required_rank": 3,
+          "rated_psi": 5000,
+          "effective_start_utc": "2026-06-01T00:00:00+00:00",
+          "effective_end_utc": "2027-06-01T00:00:00Z",
+          "title": "从2026-06-01T00:00:00Z生效的新条文",
+          "text": "半开区间左端点包含该时刻，环形防喷器低压250psi至350psi稳压5分钟。"
+        },
+        {
+          "clause_id": "SOP-ANN-DUP",
+          "family_id": "SOP-ANN-BOUNDARY",
+          "revision": 3,
+          "supersedes": null,
+          "depends_on": [],
+          "status": "active",
+          "scope": "annular_test",
+          "equipment": "annular_bop",
+          "required_rank": 3,
+          "rated_psi": 5000,
+          "effective_start_utc": "2026-05-15T00:00:00Z",
+          "effective_end_utc": "2026-08-01T00:00:00Z",
+          "title": "与R2重叠生效的冲突修订",
+          "text": "用于检测同族生效时间窗重叠标记。"
+        }
+      ]
+    }
+  ]
+}

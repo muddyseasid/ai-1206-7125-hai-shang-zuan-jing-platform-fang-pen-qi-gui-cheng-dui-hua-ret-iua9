@@ -1,0 +1,118 @@
+{
+  "policy_version": "2026.12.01",
+  "acl_roles": {
+    "iwcf_l1_supervisor": {
+      "label": "IWCF一级监督",
+      "rank": 4,
+      "allowed_scopes": ["deck_general", "annular_test", "pipe_ram_test", "blind_shear_ram", "choke_kill_manifold", "subsea_rov_override"],
+      "max_pressure_psi": 15000
+    },
+    "l2_driller": {
+      "label": "二级司钻",
+      "rank": 3,
+      "allowed_scopes": ["deck_general", "annular_test", "pipe_ram_test", "choke_kill_manifold"],
+      "max_pressure_psi": 10000
+    },
+    "rov_operator": {
+      "label": "水下机器人操作",
+      "rank": 2,
+      "allowed_scopes": ["deck_general", "subsea_rov_override"],
+      "max_pressure_psi": 10000
+    },
+    "deck_trainee": {
+      "label": "甲板见习",
+      "rank": 1,
+      "allowed_scopes": ["deck_general"],
+      "max_pressure_psi": 500
+    }
+  },
+  "acl_rules": [
+    {
+      "rule_id": "RULE_DENY_EXPIRED_CERT",
+      "priority": 1000,
+      "effect": "deny",
+      "condition": "cert_expired",
+      "scopes": ["*"],
+      "reason_code": "ACL_CERT_EXPIRED"
+    },
+    {
+      "rule_id": "RULE_DENY_REVOKED_CERT",
+      "priority": 980,
+      "effect": "deny",
+      "condition": "cert_revoked",
+      "scopes": ["*"],
+      "reason_code": "ACL_CERT_REVOKED"
+    },
+    {
+      "rule_id": "RULE_DENY_SHEAR_RAM_NON_SUPERVISOR",
+      "priority": 850,
+      "effect": "deny",
+      "roles": ["l2_driller", "rov_operator", "deck_trainee"],
+      "scopes": ["blind_shear_ram"],
+      "reason_code": "ACL_SHEAR_RAM_RESTRICTED"
+    },
+    {
+      "rule_id": "RULE_DENY_PRESSURE_ABOVE_TRAINEE",
+      "priority": 820,
+      "effect": "deny",
+      "roles": ["deck_trainee"],
+      "scopes": ["annular_test", "pipe_ram_test", "choke_kill_manifold", "subsea_rov_override"],
+      "reason_code": "ACL_TRAINEE_SCOPE_BLOCKED"
+    },
+    {
+      "rule_id": "RULE_DENY_SURFACE_TEST_FOR_ROV",
+      "priority": 810,
+      "effect": "deny",
+      "roles": ["rov_operator"],
+      "scopes": ["annular_test", "pipe_ram_test", "choke_kill_manifold"],
+      "reason_code": "ACL_ROV_SURFACE_TEST_BLOCKED"
+    },
+    {
+      "rule_id": "RULE_ALLOW_SUPERVISOR_ALL",
+      "priority": 700,
+      "effect": "allow",
+      "roles": ["iwcf_l1_supervisor"],
+      "scopes": ["deck_general", "annular_test", "pipe_ram_test", "blind_shear_ram", "choke_kill_manifold", "subsea_rov_override"],
+      "reason_code": "ACL_SUPERVISOR_GRANTED"
+    },
+    {
+      "rule_id": "RULE_ALLOW_DRILLER_STANDARD",
+      "priority": 600,
+      "effect": "allow",
+      "roles": ["l2_driller"],
+      "scopes": ["deck_general", "annular_test", "pipe_ram_test", "choke_kill_manifold"],
+      "reason_code": "ACL_DRILLER_GRANTED"
+    },
+    {
+      "rule_id": "RULE_ALLOW_ROV_SUBSEA",
+      "priority": 580,
+      "effect": "allow",
+      "roles": ["rov_operator"],
+      "scopes": ["deck_general", "subsea_rov_override"],
+      "reason_code": "ACL_ROV_GRANTED"
+    },
+    {
+      "rule_id": "RULE_ALLOW_TRAINEE_DECK",
+      "priority": 500,
+      "effect": "allow",
+      "roles": ["deck_trainee"],
+      "scopes": ["deck_general"],
+      "reason_code": "ACL_TRAINEE_DECK_ONLY"
+    }
+  ],
+  "retrieval": {
+    "rrf_k": 60,
+    "bm25_k1": 1.5,
+    "bm25_b": 0.75,
+    "bm25_weight": 1.0,
+    "vector_weight": 1.0,
+    "vector_dim": 64,
+    "default_top_k": 4
+  },
+  "grounding": {
+    "temperature": 1.45,
+    "ood_energy_threshold": -4.5,
+    "min_confidence": 0.42,
+    "min_sentence_overlap": 0.22
+  }
+}

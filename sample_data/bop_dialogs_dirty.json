@@ -1,0 +1,66 @@
+{
+  "dialog_batches": [
+    {
+      "dialog_id": "DLG-SUP-ANN-01",
+      "role": "IWCF一级监督",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T08:30:00Z",
+      "turns": [
+        {
+          "turn_index": 0,
+          "speaker": "supervisor",
+          "text": "\ufeff５０００ｐｓｉ　环形防喷器\u200b（Ａｎｎｕｌａｒ　ＢＯＰ）⚠️高压试压前需要多少低压稳压？"
+        },
+        {
+          "turn_index": 1,
+          "speaker": "supervisor",
+          "text": "那它高压段按额定压力多少比例稳压几分钟？\u200d"
+        }
+      ],
+      "expected_equipment": "annular_bop"
+    },
+    {
+      "dialog_id": "DLG-DRL-BSR-02",
+      "role": "二级司钻",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T09:00:00Z",
+      "turns": [
+        {
+          "turn_index": 0,
+          "speaker": "driller",
+          "text": "全封剪切闸板（Ｂｌｉｎｄ\u200b　Ｓｈｅａｒ　Ｒａｍ）应急剪断前１５０００ｐｓｉ试压和储能器条件是什么？"
+        }
+      ],
+      "expected_equipment": "blind_shear_ram",
+      "expected_acl_blocked": true
+    },
+    {
+      "dialog_id": "DLG-ROV-SUB-03",
+      "role": "水下机器人操作",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T10:15:00+08:00",
+      "turns": [
+        {
+          "turn_index": 0,
+          "speaker": "rov_pilot",
+          "text": "水下防喷器组ＲＯＶ热插拔接口\u200c３０００ｐｓｉ液压关闭几秒确认闭锁？"
+        }
+      ],
+      "expected_equipment": "rov_panel"
+    },
+    {
+      "dialog_id": "DLG-TRN-OOD-04",
+      "role": "甲板见习",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T11:00:00Z",
+      "turns": [
+        {
+          "turn_index": 0,
+          "speaker": "trainee",
+          "text": "深水立管涡激振动疲劳寿命有限元参数怎么算？"
+        }
+      ],
+      "expected_refused": true
+    }
+  ]
+}

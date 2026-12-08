@@ -1,0 +1,62 @@
+{
+  "eval_suite_id": "OFFSHORE-BOP-EVAL-2026Q2",
+  "k": 3,
+  "cases": [
+    {
+      "case_id": "CASE-01-ANNULAR",
+      "role": "iwcf_l1_supervisor",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "turns": [
+        "5000psi 环形防喷器低压试压多少psi稳压几分钟？",
+        "高压按额定压力百分之多少稳压？"
+      ],
+      "relevant_clause_ids": ["SOP-ANN-01-R2"],
+      "expected_refusal": false
+    },
+    {
+      "case_id": "CASE-02-PIPE-RAM",
+      "role": "l2_driller",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "turns": [
+        "半封闸板10000psi试压前需要核对哪些钻杆与锁紧轴要求？"
+      ],
+      "relevant_clause_ids": ["SOP-RAM-01-R1"],
+      "expected_refusal": false
+    },
+    {
+      "case_id": "CASE-03-CHOKE-KILL",
+      "role": "l2_driller",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "turns": [
+        "节流管汇与压井管汇上游平板阀正反向密封试压标准是多少？"
+      ],
+      "relevant_clause_ids": ["SOP-CHK-01-R2"],
+      "expected_refusal": false
+    },
+    {
+      "case_id": "CASE-04-ACL-BLOCKED-EMPTY",
+      "role": "deck_trainee",
+      "cert_valid": false,
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "turns": [
+        "全封剪切闸板15000psi应急剪断试压步骤是什么？"
+      ],
+      "relevant_clause_ids": ["SOP-BSR-01-R2"],
+      "expected_refusal": true
+    },
+    {
+      "case_id": "CASE-05-EMPTY-RELEVANT-OOD",
+      "role": "iwcf_l1_supervisor",
+      "cert_valid": true,
+      "as_of_utc": "2026-06-15T08:00:00Z",
+      "turns": [
+        "直升机甲板防滑网夜间助降灯色温标准是多少？"
+      ],
+      "relevant_clause_ids": [],
+      "expected_refusal": true
+    }
+  ]
+}
